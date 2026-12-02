@@ -1,0 +1,377 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Harbor compare</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:transparent;font-family:Inter,'Segoe UI',Roboto,Arial,sans-serif}
+  .wrap{position:absolute;inset:0;border-radius:4px;overflow:hidden;background:#0b0f12;cursor:ew-resize;touch-action:pan-y;user-select:none}
+  .wrap img.ph{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;-webkit-user-drag:none}
+  /* on narrow screens the image is letterboxed: fill the bars with a blurred, dimmed copy */
+  .wrap img.bg{position:absolute;inset:-30px;width:calc(100% + 60px);height:calc(100% + 60px);object-fit:cover;filter:blur(22px) brightness(.45);pointer-events:none}
+  canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+  canvas#vid{z-index:0}
+  .knob{position:absolute;top:50%;left:50%;width:var(--kn,44px);height:var(--kn,44px);margin:calc(var(--kn,44px)/-2) 0 0 calc(var(--kn,44px)/-2);border-radius:50%;pointer-events:none;
+        background:rgba(8,12,14,.82);border:2px solid var(--c);box-shadow:0 0 12px rgba(0,0,0,.5);
+        display:flex;align-items:center;justify-content:center;will-change:left,top,transform}
+  .knob svg{width:57%;height:57%}
+  .tag{position:absolute;bottom:12px;padding:5px 9px;border-radius:4px;font-size:12px;font-weight:600;letter-spacing:.01em;
+       color:#F2F2F5;background:rgba(16,17,28,.82);pointer-events:none}
+  .tag.l{left:12px}.tag.r{right:12px;color:var(--c)}
+</style>
+</head>
+<body>
+<div class="wrap" id="w">
+  <img class="bg" id="bg" alt="">
+  <img class="ph" id="b" alt="">
+  <img class="ph" id="a" alt="">
+  <canvas id="vid"></canvas>
+  <canvas id="fx"></canvas>
+  <div class="knob" id="kn">
+    <svg viewBox="0 0 24 24"><path fill="var(--c)" d="M12 2.5c-4 0-6.8 3-6.8 6.9 0 2.6 1.3 4.2 3 5.4 1.3.9 1.7 1.8 1.2 3-.4 1-1.4 1.8-.7 2.9.6.9 1.9.8 2.6.2.9-.7.6-1.8 1.5-2.6.9-.8 2.4-1 3.4-2.3 1.2-1.5 2.6-3.2 2.6-6.6 0-3.9-2.8-6.9-6.8-6.9z"/><circle cx="9.7" cy="8.8" r="1.25" fill="#0b0f12"/><circle cx="13.6" cy="8.8" r="1.25" fill="#0b0f12"/></svg>
+  </div>
+  <div class="tag l" id="la"></div>
+  <div class="tag r" id="lb"></div>
+</div>
+<script>
+(function(){
+  const q = new URLSearchParams(location.search);
+  const C = '#' + (q.get('c') || '3FF5E6').replace('#','');
+  document.documentElement.style.setProperty('--c', C);
+  const RGB = [1,3,5].map(i=>parseInt(C.slice(i,i+2),16));
+  const A = document.getElementById('a'), B = document.getElementById('b');
+  // ?v=video.mp4 : one video with A on top and B below (same size) -> drawn on a canvas, always in sync
+  const VSRC = q.get('v');
+  const vcv = document.getElementById('vid'), vctx = vcv.getContext('2d');
+  let V = null;
+  if (VSRC){
+    A.style.display = B.style.display = document.getElementById('bg').style.display = 'none';
+    V = document.createElement('video');
+    V.muted = true; V.loop = true; V.playsInline = true; V.autoplay = true;
+    V.setAttribute('muted',''); V.setAttribute('playsinline','');
+    V.src = VSRC; V.play().catch(()=>{});
+    // keep trying on first interaction (some mobile browsers block autoplay until then)
+    addEventListener('pointerdown', ()=>V.play().catch(()=>{}), {once:true});
+  } else {
+    vcv.style.display = 'none';
+    A.src = q.get('a') || '../img/highlow_a.jpg';
+    B.src = q.get('b') || '../img/highlow_b.jpg';
+    document.getElementById('bg').src = B.src;
+  }
+  A.alt = q.get('la') || ''; B.alt = q.get('lb') || '';
+  document.getElementById('la').textContent = q.get('la') || 'Before';
+  document.getElementById('lb').textContent = q.get('lb') || 'After';
+
+  const w = document.getElementById('w'), kn = document.getElementById('kn');
+  const cv = document.getElementById('fx'), ctx = cv.getContext('2d');
+
+  // ---------------------------------------------------------------------------
+  // Liquid = metaball field in a Float32 buffer (no 8-bit banding), thresholded,
+  // lit with normals taken from the field gradient (specular + rim absorption).
+  // ---------------------------------------------------------------------------
+  const dpr = Math.min(2, devicePixelRatio || 1);
+  const S = dpr > 1 ? 1.5 : 1;                     // field px per CSS px
+  const T = 0.35;                                  // surface threshold
+  const outC = document.createElement('canvas'), ox = outC.getContext('2d');
+  let W=0, H=0, FW=0, FH=0, F=null, img=null;
+
+  function splat(cx, cy, R){
+    cx*=S; cy*=S; R*=S; if (R < .5) return;
+    const x0=Math.max(0,(cx-R)|0), x1=Math.min(FW-1,Math.ceil(cx+R)), y0=Math.max(0,(cy-R)|0), y1=Math.min(FH-1,Math.ceil(cy+R)), inv=1/(R*R);
+    for (let y=y0;y<=y1;y++){ const dy=(y-cy)*(y-cy), row=y*FW;
+      for (let x=x0;x<=x1;x++){ const r2=((x-cx)*(x-cx)+dy)*inv; if (r2<1){ const k=1-r2; F[row+x]+=k*k; } } }
+  }
+  const RK = 1.55;                                 // field radius per visible radius
+  const blob = (x,y,r) => splat(x, y, r*RK);
+
+  // light from upper-left, viewer straight on
+  const L = (()=>{ const v=[-.45,-.62,.64], m=Math.hypot(...v); return v.map(c=>c/m); })();
+  const Hh = (()=>{ const v=[L[0],L[1],L[2]+1], m=Math.hypot(...v); return v.map(c=>c/m); })();
+
+  // ---- strip: chain of nodes on springs ----
+  const GAP = 6;
+  let N=0, nx=[], nv=[], nvp=[], nm=[];
+  let x=.5, tx=.5, py=.5, user=false, drag=false, t0=performance.now();
+  const D = [];
+  // K: overall scale of the liquid. Thick line + big drops look right on a 500+ px slider,
+  // but swamp a small one, so everything (line, drops, knob) shrinks with the widget.
+  let K = 1;
+
+  function size(){
+    W = w.clientWidth; H = w.clientHeight;
+    K = Math.max(.38, Math.min(1, Math.min(W, H*1.3)/780));
+    document.documentElement.style.setProperty('--kn', Math.round(Math.max(26, 44*K))+'px');
+    cv.width = W*dpr; cv.height = H*dpr;
+    vcv.width = W*dpr; vcv.height = H*dpr;
+    FW = Math.ceil(W*S); FH = Math.ceil(H*S);
+    outC.width = FW; outC.height = FH;
+    F = new Float32Array(FW*FH); img = ox.createImageData(FW, FH);
+    N = Math.ceil(H/GAP)+3;
+    nx = Array(N).fill(x*W); nv = Array(N).fill(0); nvp = Array(N).fill(0); nm = Array(N).fill(1);
+  }
+  addEventListener('resize', size); size();
+
+  function pt(e){ const r=w.getBoundingClientRect(); py=(e.clientY-r.top)/r.height; return (e.clientX-r.left)/r.width; }
+  const set = v => { tx = Math.max(0, Math.min(1, v)); };
+  w.addEventListener('pointerdown', e=>{ drag=true; user=true; set(pt(e)); w.setPointerCapture(e.pointerId); });
+  w.addEventListener('pointermove', e=>{ if (drag || e.pointerType==='mouse'){ user=true; set(pt(e)); } });
+  w.addEventListener('pointerup', ()=>drag=false);
+
+  const nodeY = i => (i-1)*GAP;
+
+  // gen 0 = big chunk torn from the strip (starts tethered by a neck), gen 1/2 = its fragments
+  // a drop is born ON the line (dist 0) as a bulge, gets pushed out by the impulse, stretches, pinches off
+  function chunk(i, sp){
+    const dir = Math.sign(nv[i]) || 1;
+    D.push({x:nx[i], y:nodeY(i), vx:nv[i] + dir*(1.4 + Math.min(3, sp*.25))*(.8+Math.random()*.4)*K, vy:(Math.random()-.5)*.9*K,
+      r:(4.5+Math.random()*3+Math.min(2,sp*.08))*K, gen:0, life:0,
+      max:Math.max(24, 60 - sp*3), anchor:i, tl:0, e0:0, th:0,
+      fil: Math.random() < .55 ? Math.random() : 0});            // >0: pulls out a long wavy thread first
+  }
+  function frag(p, vx, vy, r, gen, e0, th, max){
+    D.push({x:p.x, y:p.y, vx, vy, r, gen, life:0, max, anchor:-1, tl:0, e0, th});
+  }
+  const STUBS = [];   // what's left of the neck after a pinch-off, retracting into the line
+
+  function step(t){
+    if (!user){ tx = .5 + .3*Math.sin(t*.8) * (Math.sin(t*.27)>-.2 ? 1 : .15); py = .5 + .28*Math.sin(t*.55); }
+    x += (tx-x)*.35;
+    const X = x*W, gy = py*H;
+
+    for (let i=0;i<N;i++){
+      const dy = (nodeY(i)-gy)/(H*.22);
+      const k = .11 + .45*Math.exp(-dy*dy);
+      const lap = (i>0 && i<N-1) ? (nx[i-1]+nx[i+1]-2*nx[i]) : 0;
+      nvp[i] = nv[i];
+      nv[i] = (nv[i] + (X-nx[i])*k + lap*.3) * .74;
+      nm[i] += (1 - nm[i]) * .035;                  // torn spot refills, absorbed drops' swelling flows away
+    }
+    for (let i=0;i<N;i++) nx[i] += nv[i];
+
+    // tear-off: needs a real impulse; fewer but bigger pieces
+    let tethered = 0; for (const d of D) if (d.anchor>=0) tethered++;
+    for (let i=2;i<N-2 && tethered<4;i++){
+      const imp = Math.abs(nv[i]-nvp[i]), sp = Math.abs(nv[i]), str = Math.abs(nx[i]-X);
+      const p = Math.max(0, imp-1.2)*.022 + Math.max(0, str-14)*.0018;
+      if (nm[i] > .85 && Math.random() < p){ chunk(i, sp); tethered++; }
+    }
+    for (let j=STUBS.length-1;j>=0;j--){ const s=STUBS[j]; s.len*=.72; s.r*=.93; if (s.len<.6) STUBS.splice(j,1); }
+
+    // vacuum: almost no gravity, almost no drag
+    for (let j=D.length-1;j>=0;j--){
+      const d = D[j];
+      d.life++;
+      if (d.anchor >= 0){
+        // still part of the line: surface tension holds it back while it stretches out
+        const ax = nx[d.anchor], ay = nodeY(d.anchor);
+        d.vx += (ax-d.x)*.012; d.vy += (ay-d.y)*.012;
+        d.x += d.vx; d.y += d.vy; d.tl++;
+        nm[d.anchor] = Math.max(.55, nm[d.anchor]-.04);           // the line gives up its mass to the bulge
+        const dist = Math.hypot(d.x-ax, d.y-ay);
+        if (dist > d.r*(2.9 + d.fil*1.6) || d.tl > 34){
+          // pinch-off. The stretched neck is a liquid thread: it pearls into beads of uneven size
+          // (Rayleigh-Plateau), each carrying a share of the momentum between line and head.
+          d.th = Math.atan2(d.y-ay, d.x-ax); d.e0 = Math.min(.75, .3 + dist/(d.r*7));
+          const ux = (d.x-ax)/dist, uy = (d.y-ay)/dist, px = -uy, py_ = ux;
+          const beads = d.fil > .5 ? 2 + (Math.random()*3|0) : (Math.random() < .5 ? 1 : 0);
+          for (let b=0;b<beads;b++){
+            const s = .22 + .6*(b+Math.random()*.6)/Math.max(1,beads);
+            const wob = Math.sin(s*Math.PI*2 + d.tl*.45) * d.r*.5 * d.fil;
+            const bx = ax + (d.x-ax)*s + px*wob, by = ay + (d.y-ay)*s + py_*wob;
+            const lv = nv[d.anchor];
+            frag({x:bx, y:by}, lv + (d.vx-lv)*s + (Math.random()-.5)*.5, d.vy*s + (Math.random()-.5)*.5,
+                 d.r*(.22 + Math.random()*.3), 1, .5, d.th, d.max*(.45+Math.random()*.25));
+          }
+          d.r *= beads ? .88 : 1;                                   // the head gave some volume to the beads
+          STUBS.push({i:d.anchor, th:d.th, len:dist*.35, r:d.r*.4});
+          // recoil: the line snaps back the other way, sending a ripple along it
+          const kick = -Math.sign(d.vx - nv[d.anchor]) * (1.2 + d.fil*1.5);
+          for (let o=-3;o<=3;o++){ const ii=d.anchor+o; if (ii>0 && ii<N-1) nv[ii] += kick*(1-Math.abs(o)/4); }
+          d.anchor = -1; d.life = 0;
+        } else if (dist < d.r*.4 && d.tl > 12){
+          D.splice(j,1);                                         // not enough push: bulge sinks back
+        }
+        continue;
+      }
+      d.vx *= .993; d.vy = d.vy*.993 + .004;
+      d.x += d.vx; d.y += d.vy;
+
+      if (d.gen === 0 && d.r > 3.5 && d.life > d.max*.55){
+        // break into 2 smaller drops that drift apart slowly, each a bit stretched and settling round
+        const base = Math.random()*6.283;
+        for (let m=0;m<2;m++){
+          const a = base + m*Math.PI + (Math.random()-.5)*.6, s = .3 + Math.random()*.4;
+          frag(d, d.vx*.85 + Math.cos(a)*s, d.vy*.85 + Math.sin(a)*s, d.r*(.62+Math.random()*.1), 1, .4, a, d.max*.6);
+        }
+        D.splice(j,1); continue;
+      }
+      // drifting back into the line: it is swallowed, the line swells there and wobbles
+      if (d.life > 10){
+        const ni = Math.max(1, Math.min(N-2, Math.round(d.y/GAP)+1));
+        if (Math.abs(d.x - nx[ni]) < d.r + 2.5){
+          const g = Math.min(.6, (d.r*d.r)/40);
+          for (let o=-2;o<=2;o++){ const ii=ni+o; if (ii>0 && ii<N-1){ nm[ii] = Math.min(1.7, nm[ii] + g*(1-Math.abs(o)/3)); nv[ii] += d.vx*.25*(1-Math.abs(o)/3); } }
+          D.splice(j,1); continue;
+        }
+      }
+      if (d.life > d.max || d.x < -40 || d.x > W+40 || d.y < -40 || d.y > H+40) D.splice(j,1);
+    }
+    // free drops that touch merge into one bigger drop (volume conserved), which wobbles from the impact
+    for (let a=0;a<D.length;a++){ const p=D[a]; if (p.anchor>=0) continue;
+      for (let b=a+1;b<D.length;b++){ const q2=D[b]; if (q2.anchor>=0) continue;
+        const dx=q2.x-p.x, dy=q2.y-p.y, dd=Math.hypot(dx,dy);
+        if (dd < (p.r+q2.r)*.75){
+          const v1=p.r**3, v2=q2.r**3, v=v1+v2;
+          p.x=(p.x*v1+q2.x*v2)/v; p.y=(p.y*v1+q2.y*v2)/v;
+          p.vx=(p.vx*v1+q2.vx*v2)/v; p.vy=(p.vy*v1+q2.vy*v2)/v;
+          p.r=Math.cbrt(v); p.th=Math.atan2(dy,dx)+Math.PI/2; p.e0=.55; p.life=Math.min(p.life,q2.life)*.6;
+          p.max=Math.max(p.max,q2.max); p.gen=Math.min(p.gen,1);
+          D.splice(b,1); b--;
+        }
+      }
+    }
+    if (D.length > 60) D.splice(0, D.length-60);
+    return X;
+  }
+
+  function buildField(t){
+    F.fill(0);
+    const nr = new Array(N);
+    for (let i=0;i<N;i++){
+      const y = nodeY(i);
+      const b1 = Math.max(0, Math.sin(y*.032 - t*1.5 + Math.sin(y*.009 + t*.35)*2.2));
+      const b2 = Math.max(0, Math.sin(y*.071 + t*.9));
+      nr[i] = (2.8 + b1*b1*b1*4.4 + b2*b2*b2*1.4 + Math.min(2.4, Math.abs(nv[i])*.09)) * nm[i] * K;
+    }
+    for (let i=0;i<N;i++){
+      const y = nodeY(i);
+      blob(nx[i], y, nr[i]);
+      // when the strip is slanted, neighbours drift apart: fill the gap so it stays one continuous ribbon
+      if (i < N-1){
+        const dx = nx[i+1]-nx[i], dist = Math.hypot(dx, GAP), rm = Math.min(nr[i], nr[i+1]);
+        const n = Math.ceil(dist/Math.max(1.5, rm*.7));
+        for (let k=1;k<n;k++){ const s=k/n; blob(nx[i]+dx*s, y+GAP*s, nr[i]+(nr[i+1]-nr[i])*s); }
+      }
+    }
+    for (const d of D){
+      if (d.anchor >= 0){
+        // one continuous body: wide base on the line -> neck that pinches as it stretches -> drop-shaped head
+        const ax = nx[d.anchor], ay = nodeY(d.anchor), dx = d.x-ax, dy = d.y-ay, dist = Math.hypot(dx,dy);
+        const st = Math.min(1, dist/(d.r*(2.9 + d.fil*1.6)));    // 0 = just a bulge, 1 = about to pinch off
+        const n = Math.max(3, Math.ceil(dist/(d.r*.25)));
+        const ux = dist ? dx/dist : 1, uy = dist ? dy/dist : 0;
+        // wide base spread along the line so it reads as the line swelling, not a stick
+        blob(ax, ay, d.r*(.95-.45*st)); blob(ax, ay-GAP*1.2, d.r*(.7-.35*st)); blob(ax, ay+GAP*1.2, d.r*(.7-.35*st));
+        for (let k=1;k<n;k++){
+          const s = k/n;
+          const pinchPos = .4, w = Math.exp(-((s-pinchPos)*(s-pinchPos))/.03);
+          const prof = d.r*(.95 + (.8-.95)*s);                   // base -> head
+          // thread mode: a long thin wavy filament with the first hints of pearling along it
+          const thin = d.fil*st, wob = Math.sin(s*Math.PI*2 + d.tl*.45) * d.r*.5 * thin * Math.sin(Math.PI*s);
+          const pearl = 1 + .35*thin*Math.sin(s*Math.PI*7 + d.tl*.2);
+          const rr = prof*(1 - w*st*.78*(1-d.fil*.5)) * (1 - thin*.55) * pearl;
+          blob(ax+dx*s - uy*wob, ay+dy*s + ux*wob, rr);
+        }
+        // head: slightly elongated along the pull (teardrop)
+        const el = d.r*.35*st;
+        blob(d.x, d.y, d.r*.92); blob(d.x-ux*el, d.y-uy*el, d.r*.8);
+        continue;
+      }
+      // free piece: oval that wobbles and settles into a sphere (damped prolate/oblate oscillation)
+      const left = d.max - d.life, shrink = Math.min(1, left/(d.max*.35));
+      const r = d.r * Math.max(.2, shrink);
+      const e = d.e0 * Math.exp(-d.life/14) * Math.cos(d.life*.38);
+      const ang = e >= 0 ? d.th : d.th + Math.PI/2, ae = Math.abs(e);
+      const ox_ = Math.cos(ang)*r*ae*1.05, oy_ = Math.sin(ang)*r*ae*1.05;
+      blob(d.x, d.y, r*(1-ae*.18));
+      if (ae > .04){ blob(d.x+ox_, d.y+oy_, r*(1-ae*.45)); blob(d.x-ox_, d.y-oy_, r*(1-ae*.45)); }
+    }
+    for (const s of STUBS){
+      const ax = nx[s.i], ay = nodeY(s.i);
+      blob(ax + Math.cos(s.th)*s.len*.5, ay + Math.sin(s.th)*s.len*.5, s.r);
+      blob(ax + Math.cos(s.th)*s.len, ay + Math.sin(s.th)*s.len, s.r*.8);
+    }
+  }
+
+  function shade(){
+    const o = img.data, [cr,cg,cb] = RGB;
+    const deep = [cr*.55, cg*.72, cb*.74];          // edge tone: same hue, a bit deeper, so the brand colour stays dominant
+    for (let y=1;y<FH-1;y++){
+      const row = y*FW;
+      for (let x=1;x<FW-1;x++){
+        const i = row+x, f = F[i], p = i*4;
+        if (f < T-.12){ o[p+3]=0; continue; }
+        const gx = F[i+1]-F[i-1], gy = F[i+FW]-F[i-FW];
+        const gm = Math.hypot(gx,gy);
+        // 1-px analytic anti-aliasing from the field slope
+        const cov = Math.max(0, Math.min(1, (f-T)/Math.max(.02, gm*.5) + .5));
+        if (cov <= 0){ o[p+3]=0; continue; }
+        // normal from field gradient (stronger tilt near the surface)
+        const K = 5.5/S;
+        let nxv = -gx*K, nyv = -gy*K, nz = 1; const m = Math.hypot(nxv,nyv,nz); nxv/=m; nyv/=m; nz/=m;
+        const diff = Math.max(0, nxv*L[0]+nyv*L[1]+nz*L[2]);
+        const nh = Math.max(0, nxv*Hh[0]+nyv*Hh[1]+nz*Hh[2]);
+        const spec = Math.pow(nh, 70)*1.1 + Math.pow(nh, 12)*.18;
+        const rim = 1 - nz;                           // 0 facing, ->1 at the edge
+        const thick = Math.min(1, (f-T)*1.6);         // thicker liquid = denser colour
+        const lit = .9 + .14*diff;
+        let r = Math.min(255,cr*lit), g = Math.min(255,cg*lit), b = Math.min(255,cb*lit);
+        const ab = Math.min(1, rim*1.1);
+        r += (deep[0]-r)*ab*.6; g += (deep[1]-g)*ab*.6; b += (deep[2]-b)*ab*.6;
+        // thin film lets light through: a touch paler where it's thin and facing us
+        const film = (1-thick)*(1-ab)*.12;
+        r += (255-r)*film; g += (255-g)*film; b += (255-b)*film;
+        r += (255-r)*Math.min(1,spec); g += (255-g)*Math.min(1,spec); b += (255-b)*Math.min(1,spec);
+        o[p]=r; o[p+1]=g; o[p+2]=b; o[p+3]=255*cov*(.9+.1*thick);
+      }
+    }
+    ox.putImageData(img,0,0);
+    ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,W,H);
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+    ctx.filter = 'drop-shadow(0 2px 3px rgba(0,0,0,.45))';
+    ctx.drawImage(outC, 0, 0, W, H);
+    ctx.filter = 'none';
+  }
+
+  function clip(){
+    if (V) return;
+    const pts = ['0 0'];
+    for (let i=0;i<N;i+=3) pts.push(`${nx[i].toFixed(1)}px ${nodeY(i).toFixed(1)}px`);
+    pts.push(`${nx[N-1].toFixed(1)}px ${H+GAP}px`, `0 ${H+GAP}px`);
+    A.style.clipPath = `polygon(${pts.join(',')})`;
+  }
+
+  // video mode: B (bottom half) everywhere, A (top half) left of the liquid line, "cover" fit
+  function drawVideo(){
+    if (!V || V.readyState < 2) return;
+    const vw = V.videoWidth, vh = V.videoHeight/2, s = Math.max(W/vw, H/vh);
+    const dw = vw*s, dh = vh*s, dx = (W-dw)/2, dy = (H-dh)/2;
+    vctx.setTransform(dpr,0,0,dpr,0,0);
+    vctx.drawImage(V, 0, vh, vw, vh, dx, dy, dw, dh);
+    vctx.save(); vctx.beginPath(); vctx.moveTo(0, 0);
+    for (let i=0;i<N;i+=2) vctx.lineTo(nx[i], nodeY(i));
+    vctx.lineTo(nx[N-1], H+GAP); vctx.lineTo(0, H+GAP); vctx.closePath(); vctx.clip();
+    vctx.drawImage(V, 0, 0, vw, vh, dx, dy, dw, dh);
+    vctx.restore();
+  }
+
+  // physics runs at a fixed 60 Hz regardless of monitor refresh (60 / 144 / 240 Hz look the same)
+  const DT = 1000/60; let acc = 0, last = performance.now(), simT = 0;
+  function frame(now){
+    acc = Math.min(acc + (now-last), DT*4); last = now;
+    let stepped = false;
+    while (acc >= DT){ simT += DT/1000; step(simT); acc -= DT; stepped = true; }
+    if (stepped){ buildField(simT); shade(); clip(); }
+    drawVideo();
+    const gi = Math.max(1, Math.min(N-2, Math.round(Math.max(.12, Math.min(.88, py))*H/GAP)+1));
+    kn.style.left = nx[gi]+'px';
+    kn.style.top = nodeY(gi)+'px';
+    kn.style.transform = `rotate(${Math.max(-20, Math.min(20, -nv[gi]*1.6))}deg)`;
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

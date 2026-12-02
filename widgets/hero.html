@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Harbor hero</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:transparent}
+  .box{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;perspective:900px;cursor:default}
+  .obj{position:relative;width:78%;height:78%;transform-style:preserve-3d;will-change:transform;
+       transition:filter .6s}
+  .obj img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;user-select:none;-webkit-user-drag:none;pointer-events:none}
+  /* soft cyan aura behind, then a tighter rim glow, then the logo itself */
+  .bloom{filter:blur(26px) saturate(2.4) brightness(1.2);opacity:.55;transition:opacity .6s}
+  .rim{filter:blur(7px) saturate(2.2);opacity:.45;transition:opacity .6s}
+  .on .bloom{opacity:1}
+  .on .rim{opacity:.8}
+  .floor{position:absolute;left:18%;right:18%;bottom:6%;height:9%;border-radius:50%;
+         background:radial-gradient(closest-side,var(--c),transparent);opacity:.22;filter:blur(8px);transition:opacity .6s,transform .6s}
+  .on ~ .floor{opacity:.42}
+</style>
+</head>
+<body>
+<div class="box" id="box">
+  <div class="obj" id="obj">
+    <img class="bloom" alt="">
+    <img class="rim" alt="">
+    <img class="main" alt="">
+  </div>
+  <div class="floor" id="floor"></div>
+</div>
+<script>
+(function(){
+  const q = new URLSearchParams(location.search);
+  const C = '#' + (q.get('c') || '3FF5E6').replace('#','');
+  document.documentElement.style.setProperty('--c', C);
+  const src = q.get('src') || '../img/logo_t.png';
+  document.querySelectorAll('.obj img').forEach(i => i.src = src);
+  document.querySelector('.main').alt = q.get('alt') || '';
+
+  const box = document.getElementById('box'), obj = document.getElementById('obj'), floor = document.getElementById('floor');
+  let tx=0, ty=0, rx=0, ry=0, on=false, t0=performance.now();
+  box.addEventListener('pointermove', e=>{
+    const r = box.getBoundingClientRect();
+    tx = ((e.clientX-r.left)/r.width - .5); ty = ((e.clientY-r.top)/r.height - .5);
+    if (!on){ on=true; obj.classList.add('on'); }
+  });
+  box.addEventListener('pointerleave', ()=>{ tx=ty=0; on=false; obj.classList.remove('on'); });
+
+  function frame(now){
+    const t = (now-t0)/1000;
+    rx += (-ty*16 - rx)*.08; ry += (tx*20 - ry)*.08;
+    const lift = on ? -14 : 0, bob = Math.sin(t*1.3)*6;
+    obj.style.transform = `translateY(${lift+bob}px) rotateX(${rx}deg) rotateY(${ry}deg) scale(${on?1.04:1})`;
+    floor.style.transform = `scaleX(${1 - (lift+bob)/-120})`;
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

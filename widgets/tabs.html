@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Harbor tabs</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:transparent;font-family:Inter,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
+  .wrap{position:absolute;inset:0;display:flex;flex-direction:column;border-radius:4px;overflow:hidden;
+        border:1px solid rgba(255,255,255,.08);background:#151726}
+  .stage{position:relative;flex:1 1 auto;background:#3a3a3a}
+  .stage video,.stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .35s}
+  .stage .show{opacity:1}
+  .cap{position:absolute;left:10px;bottom:10px;padding:4px 9px;border-radius:4px;font-size:12px;font-weight:600;
+       color:#F2F2F5;background:rgba(16,17,28,.78);pointer-events:none;transition:opacity .3s}
+  .cap:empty{opacity:0}
+  .full{position:absolute;right:10px;top:10px;padding:5px 9px;border-radius:4px;font-size:11px;font-weight:600;letter-spacing:.04em;
+        color:#F2F2F5;background:rgba(16,17,28,.78);text-decoration:none;opacity:0;transition:opacity .25s}
+  .stage:hover .full{opacity:1}
+  @media (hover:none){.full{opacity:1}}
+  .bar{flex:0 0 auto;display:flex;overflow-x:auto;scrollbar-width:none;background:#151726;border-top:1px solid rgba(255,255,255,.06)}
+  .bar::-webkit-scrollbar{display:none}
+  .bar button{flex:1 0 auto;padding:12px 8px 11px;font:600 12px/1 inherit;font-family:inherit;color:#A3A6B5;
+       background:transparent;border:0;border-top:2px solid transparent;cursor:pointer;white-space:nowrap;transition:color .2s,background .2s}
+  .bar button:hover{color:#F2F2F5}
+  .bar button.on{color:#F2F2F5;border-top-color:var(--c);background:rgba(255,255,255,.04)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="stage" id="stage"><div class="cap" id="cap"></div></div>
+  <div class="bar" id="bar"></div>
+</div>
+<script>
+(function(){
+  // ?o=Label&src=url[&c=caption]&o=Label2&src=url2...   (mp4/webm -> looping video, anything else -> image)
+  const raw = location.search.slice(1).split('&').map(p => p.split('=').map(decodeURIComponent));
+  const C = '#' + ((raw.find(p=>p[0]==='color')||[])[1] || '3FF5E6').replace('#','');
+  document.documentElement.style.setProperty('--c', C);
+  // &fit=contain shows the whole picture (UI screenshots), &bg=1f1f1f fills the space around it
+  const FIT = (raw.find(p=>p[0]==='fit')||[])[1] || 'cover';
+  const BGC = (raw.find(p=>p[0]==='bg')||[])[1];
+  const items = []; let cur = null;
+  for (const [k,v] of raw){
+    if (k==='o'){ cur = {o:v, src:'', c:''}; items.push(cur); }
+    else if (cur && (k==='src' || k==='c')) cur[k] = v || '';
+  }
+  if (!items.length) items.push({o:'N-gons', src:'../media/t_ngons.mp4', c:''}, {o:'Distortion', src:'../media/t_distort.mp4', c:''});
+
+  const stage = document.getElementById('stage'), bar = document.getElementById('bar'), cap = document.getElementById('cap');
+  if (BGC) stage.style.background = '#' + BGC.replace('#','');
+  // pictures get an "open full size" link (screenshots are easier to read at 1:1)
+  const full = document.createElement('a'); full.className = 'full'; full.target = '_blank'; full.rel = 'noopener';
+  full.textContent = 'OPEN FULL SIZE ↗'; stage.appendChild(full);
+  const els = items.map((it,i) => {
+    const isVid = /\.(mp4|webm)(\?|$)/i.test(it.src);
+    const el = document.createElement(isVid ? 'video' : 'img');
+    if (isVid){
+      el.muted = true; el.playsInline = true; el.preload = i===0 ? 'auto' : 'metadata';
+      // a clip always plays to its end: then the next tab (auto) or the same clip again (after a click)
+      el.addEventListener('ended', () => {
+        if (i !== idx) return;
+        if (auto && els.length > 1){ played++; if (played >= 1) { played = 0; show((idx+1) % els.length); return; } }
+        el.currentTime = 0; el.play().catch(()=>{});
+      });
+    }
+    el.src = it.src; el.alt = it.o; el.style.objectFit = FIT;
+    stage.insertBefore(el, cap);
+    const b = document.createElement('button'); b.textContent = it.o; b.type = 'button';
+    b.addEventListener('click', () => { auto = false; show(i); });
+    bar.appendChild(b);
+    return {el, b, isVid};
+  });
+
+  // clips walk through on their own; screenshots wait for a click (people read them)
+  let idx = -1, auto = els.every(e => e.isVid), played = 0;
+  function show(i){
+    if (i === idx) return;
+    els.forEach((e,j) => {
+      const on = j===i; e.el.classList.toggle('show', on); e.b.classList.toggle('on', on);
+      if (e.isVid){ if (on){ e.el.currentTime = 0; e.el.play().catch(()=>{}); } else e.el.pause(); }
+    });
+    cap.textContent = items[i].c || '';
+    full.style.display = els[i].isVid ? 'none' : ''; full.href = items[i].src;
+    // scroll only the tab bar (scrollIntoView could scroll the whole Superhive page)
+    const btn = els[i].b, l = btn.offsetLeft, r = l + btn.offsetWidth;
+    if (l < bar.scrollLeft) bar.scrollLeft = l - 8;
+    else if (r > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = r - bar.clientWidth + 8;
+    idx = i;
+  }
+  show(0);
+  // safety net: if a clip never fires "ended" (blocked autoplay, broken file), still move on
+  let lastIdx = -1, stuck = 0;
+  setInterval(() => {
+    if (!auto) return;
+    const e = els[idx];
+    if (idx === lastIdx && (!e.isVid || e.el.paused)) { if (++stuck >= 2) { stuck = 0; show((idx+1) % els.length); } }
+    else { stuck = 0; lastIdx = idx; }
+  }, 4000);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Harbor tools</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:transparent;font-family:Inter,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
+  .stage{position:absolute;left:50%;top:50%;width:380px;height:250px;margin:-125px 0 0 -190px;transform-origin:50% 50%}
+  .tile{position:absolute;width:112px;padding:6px 6px 8px;border-radius:8px;background:#1e2130;border:1px solid rgba(255,255,255,.06);
+        cursor:pointer;transition:transform .35s cubic-bezier(.2,.7,.2,1),border-color .3s,box-shadow .3s;box-sizing:border-box}
+  .tile .pic{position:relative;width:100%;aspect-ratio:1/1;border-radius:5px;overflow:hidden;background:#3a3a3a}
+  .tile img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:opacity .35s}
+  .tile img.h{opacity:0}
+  .tile p{margin:7px 0 0;text-align:center;font-size:13px;color:#C9CCD8;transition:color .3s}
+  .tile.on{border-color:var(--c);box-shadow:0 0 22px -6px var(--c);transform:translateY(-4px)}
+  .tile.on img.h{opacity:1}
+  .tile.on p{color:var(--c)}
+  #t0{left:134px;top:0}
+  #t1{left:0;top:84px}
+  #t2{left:268px;top:84px}
+  .dot{position:absolute;left:184px;top:150px;width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:50%;
+       border:1.5px solid #8d90a0;transition:transform .35s cubic-bezier(.2,.7,.2,1),border-color .3s}
+  .ray{position:absolute;left:184px;top:150px;height:1.5px;width:0;transform-origin:0 50%;background:linear-gradient(90deg,transparent,var(--c));opacity:0;transition:opacity .3s}
+  .bar{position:absolute;left:50%;top:214px;transform:translateX(-50%);padding:8px 16px;border-radius:7px;background:#1e2130;
+       border:1px solid rgba(255,255,255,.06);font-size:13px;color:#C9CCD8;white-space:nowrap}
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+  <div class="ray" id="ray"></div>
+  <div class="dot" id="dot"></div>
+  <div class="tile" id="t0"><div class="pic"><img class="a" alt=""><img class="h" alt=""></div><p></p></div>
+  <div class="tile" id="t1"><div class="pic"><img class="a" alt=""><img class="h" alt=""></div><p></p></div>
+  <div class="tile" id="t2"><div class="pic"><img class="a" alt=""><img class="h" alt=""></div><p></p></div>
+  <div class="bar" id="bar"></div>
+</div>
+<script>
+(function(){
+  // ?l1=Label&a1=img&h1=hotimg  (1..3)  &bar=Pick a tool
+  const q = new URLSearchParams(location.search);
+  const C = '#' + (q.get('c') || '3FF5E6').replace('#','');
+  document.documentElement.style.setProperty('--c', C);
+  const def = [['Start Retopo','tile_start'],['Orient','tile_orient'],['HIGH / LOW','tile_hl']];
+  const tiles = [0,1,2].map(i => {
+    const el = document.getElementById('t'+i), n = i+1;
+    el.querySelector('img.a').src = q.get('a'+n) || `../img/${def[i][1]}.jpg`;
+    el.querySelector('img.h').src = q.get('h'+n) || `../img/${def[i][1]}_h.jpg`;
+    el.querySelector('p').textContent = q.get('l'+n) || def[i][0];
+    el.querySelector('img.a').alt = el.querySelector('p').textContent;
+    return el;
+  });
+  const bar = document.getElementById('bar'), dot = document.getElementById('dot'), ray = document.getElementById('ray');
+  const idle = q.get('bar') || 'Pick a tool';
+  bar.textContent = idle;
+
+  function pick(i){
+    tiles.forEach((t,j) => t.classList.toggle('on', j===i));
+    if (i < 0){ dot.style.transform = ''; dot.style.borderColor = ''; ray.style.opacity = 0; bar.textContent = idle; return; }
+    const t = tiles[i], cx = t.offsetLeft + t.offsetWidth/2, cy = t.offsetTop + t.offsetHeight/2;
+    const dx = cx-184, dy = cy-150, len = Math.hypot(dx,dy), a = Math.atan2(dy,dx);
+    dot.style.transform = `translate(${dx/len*10}px,${dy/len*10}px)`; dot.style.borderColor = C;
+    ray.style.width = (len-62)+'px'; ray.style.transform = `rotate(${a}rad)`; ray.style.opacity = .8;
+    bar.textContent = t.querySelector('p').textContent;
+  }
+  let auto = true, k = 0;
+  tiles.forEach((t,i) => {
+    t.addEventListener('pointerenter', () => { auto = false; pick(i); });
+    t.addEventListener('click', () => { auto = false; pick(i); });
+  });
+  document.getElementById('stage').addEventListener('pointerleave', () => pick(-1));
+  setInterval(() => { if (auto){ pick(k % 3); k++; } }, 1800);
+
+  // fit the fixed 380x250 layout into whatever width the page gives the iframe
+  function fit(){ const s = Math.min(1.25, innerWidth/400, innerHeight/260); document.getElementById('stage').style.transform = `scale(${s})`; }
+  addEventListener('resize', fit); fit();
+})();
+</script>
+</body>
+</html>

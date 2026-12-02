@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Harbor card</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:transparent;font-family:Inter,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
+  /* padding leaves room for the lift and the glow so nothing gets clipped by the iframe */
+  .pad{position:absolute;inset:18px 10px 6px 10px}
+  a.card{position:absolute;inset:0;display:block;border-radius:6px;overflow:hidden;
+         border:1px solid rgba(255,255,255,.08);background:#141726;
+         transition:transform .45s cubic-bezier(.2,.7,.2,1),box-shadow .45s,border-color .45s;will-change:transform}
+  a.card img,a.card canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:filter .45s,transform .6s}
+  a.card .tint{position:absolute;inset:0;background:linear-gradient(to top,var(--c) 0%,transparent 60%);
+               mix-blend-mode:screen;opacity:0;transition:opacity .45s;pointer-events:none}
+  a.card .edge{position:absolute;inset:0;border-radius:6px;box-shadow:inset 0 0 0 1px var(--c);opacity:0;transition:opacity .45s;pointer-events:none}
+  a.card:hover,a.card.peek{transform:translateY(-12px);border-color:transparent;
+         box-shadow:0 18px 28px -14px rgba(0,0,0,.8),0 0 26px -4px var(--glow)}
+  a.card:hover img,a.card.peek img{filter:brightness(1.08) saturate(1.1);transform:scale(1.03)}
+  a.card:hover .tint,a.card.peek .tint{opacity:.32}
+  a.card.art:hover .tint,a.card.art.peek .tint{opacity:.12}
+  a.card:hover .edge,a.card.peek .edge{opacity:.9}
+</style>
+</head>
+<body>
+<div class="pad">
+  <a class="card" id="card" target="_top">
+    <div class="tint"></div>
+    <div class="edge"></div>
+  </a>
+</div>
+<script>
+(function(){
+  // ?art=export|retopo|review  -> animated drawing;   ?src=img.jpg -> plain picture
+  // &go=<anchor>&page=<product url>  -> click scrolls the Superhive page to that section
+  const q = new URLSearchParams(location.search);
+  const C = '#' + (q.get('c') || '3FF5E6').replace('#','');
+  const RGB = [1,3,5].map(i=>parseInt(C.slice(i,i+2),16));
+  const rgba = a => `rgba(${RGB.join(',')},${a})`;
+  document.documentElement.style.setProperty('--c', C);
+  document.documentElement.style.setProperty('--glow', rgba(.55));
+  const card = document.getElementById('card');
+  const page = q.get('page'), go = q.get('go');
+  if (page && go) card.href = page + '#user-content-' + go;      // Superhive prefixes anchors with "user-content-"
+  card.title = q.get('alt') || '';
+
+  let hover = 0, hoverT = 0;
+  card.addEventListener('pointerenter', () => hoverT = 1);
+  card.addEventListener('pointerleave', () => hoverT = 0);
+  // touch screens have no hover: play the card briefly when it scrolls into view
+  if (matchMedia('(hover: none)').matches && 'IntersectionObserver' in window){
+    new IntersectionObserver(es => es.forEach(e => {
+      if (e.isIntersecting){ card.classList.add('peek'); hoverT = 1;
+        setTimeout(()=>{ card.classList.remove('peek'); hoverT = 0; }, 2600); }
+    }), {threshold:.7}).observe(card);
+  }
+
+  const art = q.get('art');
+  if (!art){
+    const img = document.createElement('img');
+    img.src = q.get('src') || '../img/card_retopo.jpg'; img.alt = q.get('alt') || '';
+    card.prepend(img); return;
+  }
+  card.classList.add('art');
+  const cv = document.createElement('canvas'); card.prepend(cv);
+  const ctx = cv.getContext('2d');
+  const dpr = Math.min(2, devicePixelRatio || 1);
+  let W = 0, H = 0;
+  function size(){ W = card.clientWidth; H = card.clientHeight; cv.width = W*dpr; cv.height = H*dpr; }
+  addEventListener('resize', size); size();
+
+  const GREY = '#8A8FA3', WHITE = '#F2F2F5', ORANGE = '#FF8A3D';
+  const ease = t => t<.5 ? 2*t*t : 1-Math.pow(-2*t+2,2)/2;
+  const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+  function rr(x,y,w,h,r){ ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x,y,w,h,r) : ctx.rect(x,y,w,h); }
+
+  // ---------- shared: a small low-poly mesh (icosahedron) ----------
+  const ico = (()=>{ const p=(1+Math.sqrt(5))/2, v=[[-1,p,0],[1,p,0],[-1,-p,0],[1,-p,0],[0,-1,p],[0,1,p],[0,-1,-p],[0,1,-p],[p,0,-1],[p,0,1],[-p,0,-1],[-p,0,1]];
+    const e=[]; for(let i=0;i<12;i++) for(let j=i+1;j<12;j++){ const d=Math.hypot(v[i][0]-v[j][0],v[i][1]-v[j][1],v[i][2]-v[j][2]); if (Math.abs(d-2)<.01) e.push([i,j]); }
+    return {v:v.map(a=>a.map(c=>c/Math.hypot(1,p))), e}; })();
+  function mesh(cx, cy, r, a, alpha, col){
+    const ca=Math.cos(a), sa=Math.sin(a), cb=Math.cos(.45), sb=Math.sin(.45);
+    const P = ico.v.map(([x,y,z])=>{ const x1=x*ca+z*sa, z1=-x*sa+z*ca; const y1=y*cb-z1*sb, z2=y*sb+z1*cb; return [cx+x1*r, cy+y1*r, z2]; });
+    ctx.lineWidth = 1.2; ctx.strokeStyle = col; ctx.globalAlpha = alpha;
+    for (const [i,j] of ico.e){ ctx.globalAlpha = alpha*(.45+.55*((P[i][2]+P[j][2])/2+1)/2); ctx.beginPath(); ctx.moveTo(P[i][0],P[i][1]); ctx.lineTo(P[j][0],P[j][1]); ctx.stroke(); }
+    ctx.globalAlpha = 1;
+  }
+
+  // ---------- EXPORT: Blender window -> Alt Z -> Maya window ----------
+  const trail = [];
+  function drawExport(t){
+    const period = hover > .5 ? 3.0 : 5.5, p = (t % period) / period;
+    const pad = W*.1, ww = W-pad*2, wh = H*.3, y1 = H*.08, y2 = H*.62;
+    const win = (y, label, glow) => {
+      rr(pad, y, ww, wh, 6); ctx.fillStyle = '#0c0e17'; ctx.fill();
+      ctx.lineWidth = 1; ctx.strokeStyle = glow ? rgba(.25+.5*glow) : 'rgba(255,255,255,.12)'; ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,.05)'; ctx.fillRect(pad+1, y+1, ww-2, 15);
+      for (let i=0;i<3;i++){ ctx.beginPath(); ctx.arc(pad+9+i*8, y+8, 2.2, 0, 7); ctx.fillStyle = 'rgba(255,255,255,.22)'; ctx.fill(); }
+      ctx.font = '600 9px Inter,Segoe UI,sans-serif'; ctx.fillStyle = GREY; ctx.textAlign = 'right';
+      ctx.fillText(label, pad+ww-8, y+11);
+      // floor grid, kept inside the window body
+      ctx.save(); rr(pad+1, y+16, ww-2, wh-17, 5); ctx.clip();
+      ctx.strokeStyle = 'rgba(255,255,255,.06)'; ctx.lineWidth = 1;
+      for (let i=-5;i<=5;i++){ ctx.beginPath(); ctx.moveTo(W/2+i*ww*.05, y+wh*.62); ctx.lineTo(W/2+i*ww*.16, y+wh-2); ctx.stroke(); }
+      for (let k=0;k<3;k++){ const yy = y+wh*.62+(wh*.38-2)*(k/3)**1.5; ctx.beginPath(); ctx.moveTo(pad+4, yy); ctx.lineTo(pad+ww-4, yy); ctx.stroke(); }
+      ctx.restore();
+    };
+    const land = clamp((p-.5)/.1, 0, 1);
+    win(y1, 'BLENDER', 0); win(y2, 'MAYA', land*(1-clamp((p-.85)/.15,0,1)));
+    const r = Math.min(ww, wh)*.28, rot = t*.7;
+    mesh(W/2, y1+wh*.55, r, rot, .95, WHITE);
+
+    // key press
+    const kp = clamp(p/.12, 0, 1), press = Math.sin(Math.PI*kp);
+    const ky = H*.485, kw = 54, kh = 22;
+    ctx.save(); ctx.translate(W/2, ky + press*2);
+    rr(-kw/2, -kh/2, kw, kh, 5); ctx.fillStyle = press > .05 ? rgba(.18+.25*press) : '#1c1f2e'; ctx.fill();
+    ctx.lineWidth = 1; ctx.strokeStyle = rgba(.35+.5*press); ctx.stroke();
+    ctx.fillStyle = press > .05 ? C : '#C9CCD8'; ctx.font = '700 11px ui-monospace,Consolas,monospace'; ctx.textAlign = 'center';
+    ctx.fillText('Alt Z', 0, 4); ctx.restore();
+
+    // flight with a liquid trail
+    const f = clamp((p-.12)/.42, 0, 1);
+    if (f > 0 && f < 1){
+      const e = ease(f), sx = W/2, sy = y1+wh*.55, ex = W/2, ey = y2+wh*.55;
+      const fx = sx + Math.sin(e*Math.PI)*W*.18, fy = sy + (ey-sy)*e;
+      trail.push({x:fx, y:fy, r:r*.32, life:1});
+      mesh(fx, fy, r*(.75+.25*Math.sin(e*Math.PI)), rot, .9, C);
+    }
+    for (let i=trail.length-1;i>=0;i--){ const d = trail[i]; d.life -= .045; d.r *= .985; if (d.life<=0){ trail.splice(i,1); continue; }
+      const g = ctx.createRadialGradient(d.x, d.y, 0, d.x, d.y, d.r);
+      g.addColorStop(0, rgba(.55*d.life)); g.addColorStop(1, rgba(0));
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(d.x, d.y, d.r, 0, 7); ctx.fill(); }
+    // arrival: ripple + mesh stays until the next cycle
+    if (p >= .54){
+      const a = clamp((p-.54)/.08, 0, 1)*(1-clamp((p-.92)/.08, 0, 1));
+      mesh(W/2, y2+wh*.55, r, rot, .95*a, WHITE);
+      const rp = clamp((p-.54)/.25, 0, 1);
+      ctx.strokeStyle = rgba(.6*(1-rp)); ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.ellipse(W/2, y2+wh*.8, r*(.6+rp*1.4), r*(.18+rp*.4), 0, 0, 7); ctx.stroke();
+    }
+  }
+
+  // ---------- RETOPO: a sculpted blob, a clean quad cage laid over it ----------
+  const bumps = Array.from({length:7}, (_,i)=>({a:Math.random()*6.28, f:2+i, m:.012+Math.random()*.02}));
+  function drawRetopo(t){
+    const cx = W/2, cy = H*.5, R = Math.min(W, H)*.33;
+    // high poly: noisy silhouette + shading + tiny sculpt strokes
+    ctx.beginPath();
+    for (let i=0;i<=120;i++){ const a = i/120*Math.PI*2; let rr_ = R;
+      for (const b of bumps) rr_ += R*b.m*Math.sin(a*b.f + b.a);
+      const x = cx+Math.cos(a)*rr_, y = cy+Math.sin(a)*rr_*1.02; i ? ctx.lineTo(x,y) : ctx.moveTo(x,y); }
+    const g = ctx.createRadialGradient(cx-R*.35, cy-R*.4, R*.1, cx, cy, R*1.1);
+    g.addColorStop(0, '#B9BDC8'); g.addColorStop(.55, '#6E7382'); g.addColorStop(1, '#2C2F3B');
+    ctx.fillStyle = g; ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.07)'; ctx.lineWidth = 1;
+    for (let i=0;i<14;i++){ const a = i*2.4, rr_ = R*(.2+.6*((i*37)%10)/10);
+      ctx.beginPath(); ctx.arc(cx+Math.cos(a)*rr_*.6, cy+Math.sin(a)*rr_*.6, R*.12, a, a+1.2); ctx.stroke(); }
+
+    // cage: latitude / longitude lines of a slightly bigger sphere, drawn in as you hover
+    const spin = t*.35, reveal = clamp(.42 + .58*hover + .06*Math.sin(t*1.3), 0, 1);
+    const Rc = R*1.04, tilt = .35;
+    const proj = (lat, lon) => { const x = Math.cos(lat)*Math.sin(lon+spin), y = Math.sin(lat), z = Math.cos(lat)*Math.cos(lon+spin);
+      const y2 = y*Math.cos(tilt) - z*Math.sin(tilt), z2 = y*Math.sin(tilt) + z*Math.cos(tilt); return [cx + x*Rc, cy - y2*Rc, z2]; };
+    const LAT = 7, LON = 12;
+    ctx.lineWidth = 1.3;
+    const seg = (a, b) => { if (a[2] < -0.05 && b[2] < -0.05) return; const al = .25 + .75*clamp((a[2]+b[2])/2+.4, 0, 1);
+      ctx.strokeStyle = rgba(al); ctx.beginPath(); ctx.moveTo(a[0],a[1]); ctx.lineTo(b[0],b[1]); ctx.stroke(); };
+    const maxLon = Math.round(LON*reveal);
+    for (let j=0;j<maxLon;j++){ const lon = j/LON*Math.PI*2; let prev = null;
+      for (let i=0;i<=16;i++){ const lat = -Math.PI/2*.82 + i/16*Math.PI*.82; const p = proj(lat, lon); if (prev) seg(prev, p); prev = p; } }
+    for (let i=1;i<LAT;i++){ const lat = -Math.PI/2*.82 + i/LAT*Math.PI*.82; let prev = null;
+      for (let j=0;j<=Math.round(48*reveal);j++){ const p = proj(lat, j/48*Math.PI*2); if (prev) seg(prev, p); prev = p; } }
+    // vertices
+    for (let j=0;j<maxLon;j++) for (let i=1;i<LAT;i++){ const p = proj(-Math.PI/2*.82 + i/LAT*Math.PI*.82, j/LON*Math.PI*2);
+      if (p[2] > 0){ ctx.fillStyle = `rgba(242,242,245,${.4+.6*p[2]})`; ctx.beginPath(); ctx.arc(p[0], p[1], 1.6, 0, 7); ctx.fill(); } }
+  }
+
+  // ---------- REVIEW: a quad grid, problems in orange, the view jumps to each until Clean ----------
+  const probs = [[1,2],[5,1],[3,5],[6,6]];
+  function drawReview(t){
+    // floor plane in simple perspective: far edge narrow at the top, near edge wide at the bottom
+    const n = 8, cx = W/2, top = H*.16, depth = H*.56;
+    const P = (u, v) => { const d = v/n, y = top + depth*Math.pow(d, 1.3), hw = W*(.2 + .26*d); return [cx + (u/n - .5)*2*hw, y]; };
+    const per = hover > .5 ? .85 : 1.5, cyc = probs.length + 1.6, k = (t/per) % cyc, idx = Math.floor(k), fr = k - idx;
+    // grid
+    ctx.strokeStyle = 'rgba(255,255,255,.18)'; ctx.lineWidth = 1;
+    for (let i=0;i<=n;i++){ let a = P(i,0), b = P(i,n); ctx.beginPath(); ctx.moveTo(a[0],a[1]); ctx.lineTo(b[0],b[1]); ctx.stroke();
+      a = P(0,i); b = P(n,i); ctx.beginPath(); ctx.moveTo(a[0],a[1]); ctx.lineTo(b[0],b[1]); ctx.stroke(); }
+    const quad = (u, v, fill) => { const a=P(u,v), b=P(u+1,v), c=P(u+1,v+1), d=P(u,v+1);
+      ctx.beginPath(); ctx.moveTo(a[0],a[1]); ctx.lineTo(b[0],b[1]); ctx.lineTo(c[0],c[1]); ctx.lineTo(d[0],d[1]); ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); return [a,b,c,d]; };
+    probs.forEach(([u,v], i) => { const fixed = i < idx || (i === idx && fr > .6);
+      quad(u, v, fixed ? rgba(.28) : `rgba(255,138,61,${.55+.15*Math.sin(t*4+i)})`); });
+    // viewfinder on the current problem
+    if (idx < probs.length){
+      const [u,v] = probs[idx], from = idx ? probs[idx-1] : [3.5, 3.5], m = ease(clamp(fr/.35, 0, 1));
+      const uu = from[0] + (u-from[0])*m, vv = from[1] + (v-from[1])*m;
+      const a = P(uu-.35, vv-.35), c = P(uu+1.35, vv+1.35), s = 7;
+      ctx.strokeStyle = C; ctx.lineWidth = 2;
+      const box = [[a[0],a[1],1,1],[c[0],a[1],-1,1],[c[0],c[1],-1,-1],[a[0],c[1],1,-1]];
+      for (const [x,y,dx,dy] of box){ ctx.beginPath(); ctx.moveTo(x+dx*s, y); ctx.lineTo(x, y); ctx.lineTo(x, y+dy*s); ctx.stroke(); }
+    }
+    // status pill
+    const left = idx >= probs.length ? 0 : probs.length - idx - (fr > .6 ? 1 : 0);
+    const clean = left === 0, txt = clean ? 'Clean  ✓' : `N-gons: ${left} left`;
+    ctx.font = '600 11px Inter,Segoe UI,sans-serif'; const tw = ctx.measureText(txt).width + 22, py = H*.86;
+    rr(W/2 - tw/2, py-12, tw, 24, 12); ctx.fillStyle = clean ? rgba(.18) : 'rgba(255,138,61,.14)'; ctx.fill();
+    ctx.lineWidth = 1; ctx.strokeStyle = clean ? rgba(.7) : 'rgba(255,138,61,.6)'; ctx.stroke();
+    ctx.fillStyle = clean ? C : ORANGE; ctx.textAlign = 'center'; ctx.fillText(txt, W/2, py+4);
+  }
+
+  const draw = {export: drawExport, retopo: drawRetopo, review: drawReview}[art] || drawRetopo;
+  const t0 = performance.now();
+  function frame(now){
+    requestAnimationFrame(frame);   // schedule first: one bad frame must never stop the loop
+    hover += (hoverT - hover)*.08;
+    // the first rAF timestamp can be a bit EARLIER than t0 -> negative t -> probs[-1] crashed the review card
+    const t = Math.max(0, (now - t0)/1000);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    const bg = ctx.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, '#171a2a'); bg.addColorStop(1, '#0f111b');
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    // faint glow behind the drawing
+    const gl = ctx.createRadialGradient(W/2, H*.5, 0, W/2, H*.5, Math.max(W,H)*.6);
+    gl.addColorStop(0, rgba(.05 + .07*hover)); gl.addColorStop(1, rgba(0)); ctx.fillStyle = gl; ctx.fillRect(0, 0, W, H);
+    try { draw(t); } catch (e) { /* keep animating even if one frame fails */ }
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
